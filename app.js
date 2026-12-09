@@ -12,7 +12,7 @@ const uid = (p) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const pad2 = (n) => String(n).padStart(2, '0');
 const fmtDate = (ts) => { const d = new Date(ts); return `${d.getMonth() + 1}/${d.getDate()}`; };
-const fmtDateY = (ts) => { const d = new Date(ts); return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`; };
+const fmtDateY = (ts) => `${new Date(ts).getFullYear()}/${fmtDate(ts)}`;
 const fmtTime = (ts) => { const d = new Date(ts); return `${d.getHours()}:${pad2(d.getMinutes())}`; };
 function fmtDayTime(ts) {
   const d = new Date(ts), n = new Date();
@@ -90,9 +90,10 @@ async function loadAll() {
 }
 async function setMeta(key, value) { S.meta[key] = value; await db.put('meta', { key, value }); }
 function upsert(arr, obj) { const i = arr.findIndex((x) => x.id === obj.id); if (i >= 0) arr[i] = obj; else arr.push(obj); }
-async function saveRecipe(r) { r.updatedAt = Date.now(); await db.put('recipes', r); upsert(S.recipes, r); }
-async function saveBake(b) { b.updatedAt = Date.now(); await db.put('bakes', b); upsert(S.bakes, b); }
-async function saveBatch(x) { x.updatedAt = Date.now(); await db.put('batches', x); upsert(S.batches, x); }
+async function saveTo(store, arr, obj) { obj.updatedAt = Date.now(); await db.put(store, obj); upsert(arr, obj); }
+const saveRecipe = (r) => saveTo('recipes', S.recipes, r);
+const saveBake = (b) => saveTo('bakes', S.bakes, b);
+const saveBatch = (x) => saveTo('batches', S.batches, x);
 /* 作るモードの「進行」は、単独の bake か、まとめて作る batch のどちらか */
 const isBatch = (x) => x?.kind === 'batch';
 const saveRun = (x) => (isBatch(x) ? saveBatch(x) : saveBake(x));
@@ -912,6 +913,12 @@ function cdSpan(t, cls = '') {
 
 function timersForStep(b, s) { return b.timers.filter((t) => t.stepId === s.id && !t.dismissed); }
 
+/* 進行中タイマーがあればそのパネル、無ければ null（各パネルの共通冒頭） */
+function timersPanel(b, s) {
+  const ts = timersForStep(b, s);
+  return ts.length ? `<div class="panel">${ts.map((t) => timerControls(b, t)).join('')}</div>` : null;
+}
+
 function timerControls(b, t) {
   const paused = t.pausedRem != null;
   return `
@@ -928,8 +935,7 @@ function timerControls(b, t) {
 }
 
 function timerPanel(b, s) {
-  const ts = timersForStep(b, s);
-  if (ts.length) return `<div class="panel">${ts.map((t) => timerControls(b, t)).join('')}</div>`;
+  const tp = timersPanel(b, s); if (tp) return tp;
   const { min, max } = s.timer;
   const opts = max && max !== min ? [...new Set([min, Math.round((min + max) / 2), max])] : [min];
   return `
@@ -940,8 +946,7 @@ function timerPanel(b, s) {
 }
 /* まとめて作る：同じ投入時刻から、パンごとに取り出しを確認するタイマー */
 function bakeOutPanel(b, s) {
-  const ts = timersForStep(b, s);
-  if (ts.length) return `<div class="panel">${ts.map((t) => timerControls(b, t)).join('')}</div>`;
+  const tp = timersPanel(b, s); if (tp) return tp;
   return `
   <div class="panel">
     <div class="pf-h">焼き時間はパンごとに違います。同時に入れて、時間になったものから取り出します。</div>
@@ -950,8 +955,7 @@ function bakeOutPanel(b, s) {
   </div>`;
 }
 function customTimerPanel(b, s) {
-  const ts = timersForStep(b, s);
-  if (ts.length) return `<div class="panel">${ts.map((t) => timerControls(b, t)).join('')}</div>`;
+  const tp = timersPanel(b, s); if (tp) return tp;
   if (s.ferment || s.cold) return '';
   return `<div class="panel slim"><button class="link" data-act="t-custom" data-b="${b.id}" data-s="${s.id}">${ICON.timer} タイマーを追加</button></div>`;
 }
@@ -978,13 +982,11 @@ function fermentPanel(b, s, log) {
       <div><div class="k">目標</div><div class="v">${f.min ? `${fmtTime(st + f.min * 60000)}${f.max ? `〜${fmtTime(st + f.max * 60000)}` : ''}` : '見た目で判断'}</div></div>
     </div>
     <div class="judge">
-      ${[['early', 'まだ早い'], ['good', 'ちょうどいい'], ['done', '発酵完了']].map(([k, l]) => `<button class="btn j-${k}" data-act="ferm-judge" data-b="${b.id}" data-s="${s.id}" data-v="${k}">${l}</button>`).join('')}
+      ${Object.entries(C.JUDGE_LABEL).map(([k, l]) => `<button class="btn j-${k}" data-act="ferm-judge" data-b="${b.id}" data-s="${s.id}" data-v="${k}">${l}</button>`).join('')}
     </div>
-    ${judges.length ? `<div class="judges">${judges.map((j) => `<span>${fmtTime(j.at)} ${esc(JUDGE[j.v])}（${fmtDur(j.at - st)}）</span>`).join('')}</div>` : ''}
+    ${judges.length ? `<div class="judges">${judges.map((j) => `<span>${fmtTime(j.at)} ${esc(C.JUDGE_LABEL[j.v])}（${fmtDur(j.at - st)}）</span>`).join('')}</div>` : ''}
   </div>`;
 }
-const JUDGE = { early: 'まだ早い', good: 'ちょうどいい', done: '発酵完了' };
-
 function coldPanel(b, s, log) {
   const c = s.cold;
   if (!log.coldStart) {
@@ -1270,9 +1272,7 @@ function vRecords() {
   </div>`;
 }
 
-// 工程ログ：タイマー・発酵・冷蔵のある工程と、記録項目（膜の状態など）を選んだ工程（判定は calc.js）
-const stepLogRows = (b) => C.stepLogRows(b);
-
+// 工程ログ：タイマー・発酵・冷蔵のある工程と、記録項目（膜の状態など）を選んだ工程（判定は calc.js の stepLogRows）
 function vRecord(id) {
   const b = bakeById(id);
   if (!b) return `<div class="pad"><p>記録が見つかりません</p></div>`;
@@ -1280,7 +1280,7 @@ function vRecord(id) {
   const v = snap.variant;
   const amt = snap.amounts;
   const bx = b.batchId ? batchById(b.batchId) : null;   // まとめて作った：共通の記録は batch にだけある
-  const logRows = stepLogRows(bx || b);
+  const logRows = C.stepLogRows(bx || b);
   const r = recipeById(b.recipeId);
   const envOwner = bx || b;
   const envAttr = bx ? `data-batch="${bx.id}"` : `data-b="${b.id}"`;
@@ -1743,7 +1743,7 @@ const A = {
   'scale-reset': () => withRV((r, v, k) => { delete S.ui.scale[k]; }),
   async start(el) {
     unlockAudio();
-    const r = recipeById(el.dataset.r); const v = variantOf(r, el.dataset.v);
+    const [r, v] = rvOf(el);
     if (startBlocked(v)) return;   // 計画を選ぶ画面を出す前に止める
     const pb = C.planBranch(v);
     if (!pb) { await startBake(r, v); return; }
@@ -1770,14 +1770,14 @@ const A = {
     document.body.classList.add('sheet-open');
   },
   async 'start-plan'(el) {
-    const r = recipeById(el.dataset.r); const v = variantOf(r, el.dataset.v);
+    const [r, v] = rvOf(el);
     S.ui.plan[r.id] = el.dataset.p;
     closeSheet();
     await startBake(r, v, el.dataset.p);
   },
   plan: (el) => { S.ui.plan[el.dataset.r] = el.dataset.p; rerender(); },
   'batch-new'(el) {
-    const r = recipeById(el.dataset.r); const v = variantOf(r, el.dataset.v);
+    const [r, v] = rvOf(el);
     if (startBlocked(v)) return;
     const pb = C.planBranch(v);
     const plan = pb ? (pb.options.some((o) => o.id === S.ui.plan[r.id]) ? S.ui.plan[r.id] : pb.options[0].id) : null;
@@ -1838,7 +1838,7 @@ const A = {
   },
   async 't-start'(el) {
     unlockAudio();
-    const b = runById(el.dataset.b); const s = C.findStep(b.snapshot.variant.steps, el.dataset.s);
+    const [b, s] = bs(el);
     const m = +el.dataset.m;
     const max = s.timer?.max && s.timer.max > m ? s.timer.max : null;
     addTimer(b, s, m, { maxMinutes: max });
@@ -1846,7 +1846,7 @@ const A = {
   },
   async 'bake-out-start'(el) {
     unlockAudio();
-    const b = runById(el.dataset.b); const s = C.findStep(b.snapshot.variant.steps, el.dataset.s);
+    const [b, s] = bs(el);
     const now = Date.now();
     for (const o of s.bakeOut) {
       if (o.min == null) continue;
@@ -1858,7 +1858,7 @@ const A = {
   },
   async 't-custom'(el) {
     unlockAudio();
-    const b = runById(el.dataset.b); const s = C.findStep(b.snapshot.variant.steps, el.dataset.s);
+    const [b, s] = bs(el);
     const m = parseFloat(prompt('タイマー（分）', '10'));
     if (!(m > 0)) return;
     addTimer(b, s, m, { kind: 'custom', label: s.title });
@@ -1880,19 +1880,19 @@ const A = {
   async 't-cancel'(el) { const [b, t] = bt(el); b.timers = b.timers.filter((x) => x.id !== t.id); await saveRun(b); rerender(); },
   async 'ferm-start'(el) {
     unlockAudio();
-    const b = runById(el.dataset.b); const s = C.findStep(b.snapshot.variant.steps, el.dataset.s);
+    const [b, s] = bs(el);
     const L = (b.progress.log[s.id] ||= {}); L.fermentStart = Date.now();
     if (s.ferment.min) addTimer(b, s, s.ferment.min, { maxMinutes: s.ferment.max, kind: 'ferment', label: `${s.title}` });
     await saveRun(b); rerender();
   },
   async 'step-check'(el) {
     // まとめて作るときは batch の進行記録に入る（runById が batch を返す）
-    const b = runById(el.dataset.b); const L = (b.progress.log[el.dataset.s] ||= {});
+    const [b, L] = bl(el);
     L.check = { v: el.dataset.v, at: Date.now() };
     await saveRun(b); rerender();
   },
   async 'ferm-judge'(el) {
-    const b = runById(el.dataset.b); const L = (b.progress.log[el.dataset.s] ||= {});
+    const [b, L] = bl(el);
     (L.judgements ||= []).push({ at: Date.now(), v: el.dataset.v });
     await saveRun(b);
     if (el.dataset.v === 'done') { await stepNext(b); window.scrollTo(0, 0); }
@@ -1900,7 +1900,7 @@ const A = {
   },
   async 'cold-start'(el) {
     unlockAudio();
-    const b = runById(el.dataset.b); const s = C.findStep(b.snapshot.variant.steps, el.dataset.s);
+    const [b, s] = bs(el);
     const L = (b.progress.log[s.id] ||= {}); L.coldStart = Date.now();
     addTimer(b, s, s.cold.minH * 60, { maxMinutes: s.cold.maxH * 60, kind: 'ferment', label: `${s.title}（最短）` });
     await saveRun(b); rerender();
@@ -2028,6 +2028,9 @@ let softTimer = null;
 function softRerender() { clearTimeout(softTimer); softTimer = setTimeout(() => { softTimer = null; rerender(); }, 350); }
 function cancelSoftRerender() { if (!softTimer) return false; clearTimeout(softTimer); softTimer = null; return true; }
 function bt(el) { const b = runById(el.dataset.b); return [b, b.timers.find((t) => t.id === el.dataset.t)]; }
+function bs(el) { const b = runById(el.dataset.b); return [b, C.findStep(b.snapshot.variant.steps, el.dataset.s)]; }
+function bl(el) { const b = runById(el.dataset.b); return [b, (b.progress.log[el.dataset.s] ||= {})]; }
+function rvOf(el) { const r = recipeById(el.dataset.r); return [r, variantOf(r, el.dataset.v)]; }
 
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
