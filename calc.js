@@ -112,12 +112,16 @@ function computeItem(it, sc, count, plan, bp = null) {
     const raw = (+it.g || 0) * units;
     return { ...base, raw, g: roundP(raw, p), perUnit: +it.g || 0, perCook: bp ? bp.cooks.map((u) => roundP((+it.g || 0) * u, p)) : null };
   }
+  // flour / perCount share the ranged-row shape; f maps a key ('target' | 'min' | 'max') to grams
+  const ranged = (f, extra) => {
+    const raw = f('target');
+    return { ...base, raw, g: roundP(raw, p), min: roundP(f('min'), p), max: roundP(f('max'), p), ...extra };
+  };
   if (it.basis === 'flour') {
     // byPlan: amount depends on the fermentation plan chosen at start (e.g. yeast for same-day vs cold)
     const pct = (it.byPlan && plan && it.byPlan[plan]) || it.pct;
     const f = (k) => (pct[k] == null ? null : (pct[k] / 100) * sc.flour);
-    const raw = f('target');
-    const out = { ...base, raw, g: roundP(raw, p), min: roundP(f('min'), p), max: roundP(f('max'), p), pct: { ...pct } };
+    const out = ranged(f, { pct: { ...pct } });
     if (it.byPlan) {
       out.byPlan = {};
       for (const [k, pp] of Object.entries(it.byPlan)) out.byPlan[k] = roundP((pp.target / 100) * sc.flour, p);
@@ -127,8 +131,7 @@ function computeItem(it, sc, count, plan, bp = null) {
   if (it.basis === 'perCount') {
     const c = count ?? 1;
     const f = (k) => (it.perCount[k] == null ? null : it.perCount[k] * c);
-    const raw = f('target');
-    return { ...base, raw, g: roundP(raw, p), min: roundP(f('min'), p), max: roundP(f('max'), p), perCount: { ...it.perCount } };
+    return ranged(f, { perCount: { ...it.perCount } });
   }
   return { ...base, raw: null, g: null, text: it.text || '適量' };
 }
